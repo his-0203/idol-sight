@@ -1,10 +1,17 @@
 name: backfill-music-show-wins
 on:
-  schedule:
-    # Sunday 23:00 UTC = Monday 08:00 KST. analyze-weekly (Mon 00:00 UTC
-    # = 09:00 KST) 의 1시간 전에 실행되어 health_score 계산이 최신 음방
-    # 1위 confirmed count 를 read 하도록 anchor.
-    - cron: '0 23 * * 0'
+  # Scheduled final analyses call this workflow through needs, so queue delays
+  # cannot let analysis run before the music-show updates have finished.
+  workflow_call:
+    inputs:
+      group: {type: string, required: false, default: ''}
+      dry_run: {type: string, required: false, default: 'false'}
+    secrets:
+      CF_ACCOUNT_ID: {required: true}
+      CF_D1_DB_ID: {required: true}
+      CF_API_TOKEN: {required: true}
+      GEMINI_API_KEY: {required: true}
+      DISCORD_WEBHOOK: {required: false}
   workflow_dispatch:
     inputs:
       group:
@@ -23,8 +30,6 @@ jobs:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
-        working-directory: worker
-      - run: uv run scrapling install
         working-directory: worker
       - name: Run backfill
         working-directory: worker

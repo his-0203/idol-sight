@@ -1,7 +1,7 @@
 name: analyze-weekly
 on:
   schedule:
-    # 요일별로 분리 — bounds 스텝이 github.event.schedule 로 final/interim 을
+    # 요일별로 분리 — bounds job이 github.event.schedule 로 final/interim 을
     # 판정하므로, GitHub 의 tick 지연(실측 ~3-4h)이 UTC 자정을 넘겨 요일이
     # 바뀌어도 오분류되지 않는다 (아래 cron 문자열은 python 분기와 정확히 일치 필수).
     - cron: '0 14 * * 0'       # Sun 14:00 UTC = Sun 23:00 KST → final
@@ -13,16 +13,13 @@ on:
       kind:       {description: 'final | interim (auto by weekday if blank)', required: false}
 
 jobs:
-  analyze:
+  bounds:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      ws: ${{ steps.bounds.outputs.ws }}
+      we: ${{ steps.bounds.outputs.we }}
+      kind: ${{ steps.bounds.outputs.kind }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-      - run: uv sync --frozen
-        working-directory: worker
-      - run: uv run scrapling install
-        working-directory: worker
       - name: Compute week bounds + kind (if not provided)
         id: bounds
         env:
@@ -65,11 +62,38 @@ jobs:
             echo "we=$we"     >> "$GITHUB_OUTPUT"
             echo "kind=$kind" >> "$GITHUB_OUTPUT"
           fi
+
+  music-show-wins:
+    needs: bounds
+    if: needs.bounds.outputs.kind == 'final'
+    uses: ./.github/workflows/backfill-music-show-wins.yml
+    secrets:
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      CF_D1_DB_ID: ${{ secrets.CF_D1_DB_ID }}
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+
+  analyze:
+    needs: [bounds, music-show-wins]
+    # !cancelled() allows an intentionally skipped interim prerequisite while
+    # requiring a successful music-show update for final analyses.
+    if: >-
+      ${{ !cancelled() && needs.bounds.result == 'success' &&
+          ((needs.bounds.outputs.kind == 'final' && needs.music-show-wins.result == 'success') ||
+           (needs.bounds.outputs.kind == 'interim' && needs.music-show-wins.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --frozen
+        working-directory: worker
       - run: |
           uv run python -m idol_sight analyze-weekly \
-            --week-start ${{ steps.bounds.outputs.ws }} \
-            --week-end   ${{ steps.bounds.outputs.we }} \
-            --kind       ${{ steps.bounds.outputs.kind }}
+            --week-start ${{ needs.bounds.outputs.ws }} \
+            --week-end   ${{ needs.bounds.outputs.we }} \
+            --kind       ${{ needs.bounds.outputs.kind }}
         working-directory: worker
         env:
           CF_ACCOUNT_ID:   ${{ secrets.CF_ACCOUNT_ID }}
