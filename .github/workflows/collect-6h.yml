@@ -17,7 +17,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --frozen
       - name: Print locked browser versions
-        run: uv run python -c "from importlib.metadata import version; print({p: version(p) for p in ('scrapling', 'playwright', 'patchright')})"
+        run: |
+          uv run python -c "from importlib.metadata import version; print({p: version(p) for p in ('scrapling', 'playwright', 'patchright')})"
       - name: Install Chromium with visible subprocess output
         run: uv run python -m playwright install chromium
       - name: Install Chromium system dependencies
