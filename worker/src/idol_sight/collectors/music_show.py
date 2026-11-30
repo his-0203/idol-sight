@@ -31,7 +31,7 @@ from urllib.parse import quote
 
 from idol_sight.collectors.base import CollectionResult
 from idol_sight.collectors.naver import NaverCollector
-from idol_sight.llm.gemini import GeminiClient
+from idol_sight.llm.gemini import GeminiBillingError, GeminiClient
 from idol_sight.llm.music_show import (
     GROUP_KEY_ENUM,
     PROGRAM_ENUM,
@@ -396,6 +396,7 @@ def backfill_music_show_wins(
 
     fetched_by_id: dict[str, FetchedArticle] = {a.url_hash: a for a in todo}
     extracted_total: list[Any] = []
+    extraction_errors: list[str] = []
     # LLM 호출은 batch 단위. schema validation 실패 시 한 batch 만 손해.
     for i in range(0, len(todo), llm_batch_size):
         batch = todo[i:i + llm_batch_size]
@@ -411,11 +412,14 @@ def backfill_music_show_wins(
                 client=gemini_client,
                 articles=articles_payload,
             ))
+        except GeminiBillingError:
+            # Every remaining batch shares the same billing account. Do not
+            # skip this error and report a successful, empty collection.
+            raise
         except Exception as exc:  # noqa: BLE001
-            log.warning(
-                "music_show LLM batch %d-%d failed: %s",
-                i, i + len(batch), exc,
-            )
+            message = f"music_show LLM batch {i}-{i + len(batch)} failed: {exc}"
+            log.warning(message)
+            extraction_errors.append(message)
 
     statements = build_upsert_statements(
         extracted_total,
@@ -433,5 +437,5 @@ def backfill_music_show_wins(
         rows_updated=0,
         statements=statements,
         runtime_ms=0,
-        errors=[],
+        errors=extraction_errors,
     )

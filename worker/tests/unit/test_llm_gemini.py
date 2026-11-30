@@ -1,6 +1,9 @@
 import json
 from unittest.mock import MagicMock
 
+import pytest
+from google.genai.errors import ClientError, ServerError
+
 from idol_sight.llm.gemini import INSIGHT_OUTPUT_SCHEMA, GeminiClient
 
 
@@ -57,3 +60,43 @@ def test_schema_includes_optional_ai_comment():
     assert "ai_comment" in item_schema["properties"]
     assert item_schema["properties"]["ai_comment"]["type"] == "string"
     assert "ai_comment" not in item_schema["required"]
+
+
+@pytest.mark.parametrize("mode", ["structured", "grounded"])
+def test_payment_required_never_retries_or_switches_models(monkeypatch, mode):
+    sdk = MagicMock()
+    sdk.models.generate_content.side_effect = ClientError(402, {"error": {
+        "code": 402, "status": "RESOURCE_EXHAUSTED",
+        "message": "Your prepayment credits are depleted.",
+    }})
+    pauses = []
+    monkeypatch.setattr("time.sleep", pauses.append)
+    client = GeminiClient(api_key="fake", client=sdk, models=("primary", "fallback"))
+
+    with pytest.raises(Exception, match="402"):
+        if mode == "structured":
+            client.generate(system_prompt="test", context={}, response_schema=INSIGHT_OUTPUT_SCHEMA)
+        else:
+            client.generate_grounded(prompt="test")
+
+    assert sdk.models.generate_content.call_count == 1
+    assert pauses == []
+
+
+@pytest.mark.parametrize("code,status", [(429, "RESOURCE_EXHAUSTED"), (503, "UNAVAILABLE")])
+def test_transient_errors_still_retry_and_return_the_response(monkeypatch, code, status):
+    sdk = MagicMock()
+    error_type = ServerError if code >= 500 else ClientError
+    sdk.models.generate_content.side_effect = [
+        error_type(code, {"error": {"code": code, "status": status, "message": "Try again"}}),
+        MagicMock(text='{"items": []}'),
+    ]
+    pauses = []
+    monkeypatch.setattr("time.sleep", pauses.append)
+    client = GeminiClient(api_key="fake", client=sdk)
+
+    assert client.generate(
+        system_prompt="test", context={}, response_schema=INSIGHT_OUTPUT_SCHEMA,
+    ) == {"items": []}
+    assert sdk.models.generate_content.call_count == 2
+    assert pauses
