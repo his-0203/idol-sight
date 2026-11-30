@@ -58,3 +58,24 @@
 - Independent review approved the workflow diff and gate; no code blockers.
 - Before recovery, production status API showed 39/39 community combinations stale (last successes 2026-11-18 UTC), last aggregate `2026-11-18T02:00:00Z`.
 - Integration and live recovery are pending; successful diagnostics do not by themselves establish fresh production data.
+
+## Production recovery results and the remaining Gemini blocker
+
+- PR #112 merged as `e17b2fe`; PR and main worker/frontend CI passed.
+- Community recovery run `46375700200`: 39/39 jobs succeeded. Production status API confirmed 39/39 fresh, with last successes on November 30; source post count grew from 65,565 to 65,821. Historical gap completeness is not established by this current-page recollection.
+- Daily recovery run `46377059855`: 29/29 jobs succeeded, including Hanteo, both aggregate passes and Melon. Logs confirm 13 health-score rows recomputed and 19,032 video organicity rows written.
+- Music-show run `46376532134` reached real collection, fetched 174 unique articles and found 12 uncached, but Gemini returned HTTP 402 `RESOURCE_EXHAUSTED` with **prepayment credits depleted**. The retry/fallback loop exhausted the 30-minute job timeout.
+- The supposedly successful November 16 music-show run `43792637201` also swallowed HTTP 402 and returned no new statements. Its successful Actions status did not establish a successful AI extraction.
+- GitHub permissions and runner usage are not this second blocker. Funding the Google project behind `GEMINI_API_KEY`, or replacing that secret with a funded project's key, requires the user's external action. Do not request key values in chat or change billing.
+
+### Task 3: Fail clearly on permanent Gemini billing errors
+
+**Files:** `worker/src/idol_sight/llm/gemini.py`, `worker/src/idol_sight/collectors/music_show.py`, their existing unit test modules, this plan.
+
+- [x] Add SDK-realistic HTTP 402 regression tests before implementation. Observe structured calls make 20 requests, grounded calls switch models, and music extraction swallows the failure.
+- [x] Raise an actionable `GeminiBillingError` before retry/fallback on HTTP 402 in both structured and grounded generation. Preserve transient 429/503 retries.
+- [x] Propagate account-level billing failures out of music-show extraction immediately; retain other batch errors in `CollectionResult.errors` so an entirely failed run cannot exit as an empty success.
+- [x] Observe the new tests fail, then pass after the minimal implementation.
+- [x] Full suite: 985 passed; ruff and pyright passed. Independent review approved the fix and verified that removing the guards makes the regression tests fail.
+- [ ] Integrate the reviewed billing-error fix after CI passes.
+- [ ] After the user restores Gemini funding/key access, rerun music-show collection and final weekly analysis and verify their actual results. Until then, AI recovery remains blocked; do not claim it complete.

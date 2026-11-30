@@ -1,6 +1,9 @@
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+from google.genai.errors import ClientError
+
 from idol_sight.collectors import music_show as ms
 from idol_sight.collectors.music_show import (
     FetchedArticle,
@@ -12,6 +15,7 @@ from idol_sight.collectors.music_show import (
     filter_cached,
     refresh_confirmation_status,
 )
+from idol_sight.llm.gemini import GeminiClient
 from idol_sight.llm.music_show import GROUP_KEY_ENUM, ExtractedWin
 
 
@@ -327,3 +331,42 @@ def test_backfill_end_to_end_with_fakes(monkeypatch):
     assert result.rows_inserted == 1
     # LLM 은 1번 call (todo 2 < batch_size 8)
     fake_gemini.generate.assert_called_once()
+
+
+def test_billing_failure_aborts_before_later_article_batches(monkeypatch):
+    monkeypatch.setattr(ms, "fetch_all_articles", lambda *a, **k: [
+        _art(f"new-{i}") for i in range(9)
+    ])
+    db = MagicMock()
+    db.execute.return_value = []
+    sdk = MagicMock()
+    sdk.models.generate_content.side_effect = ClientError(402, {"error": {
+        "code": 402, "status": "RESOURCE_EXHAUSTED",
+        "message": "Your prepayment credits are depleted.",
+    }})
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    client = GeminiClient(api_key="fake", client=sdk)
+
+    with pytest.raises(RuntimeError, match="402"):
+        backfill_music_show_wins(
+            fetcher=MagicMock(), gemini_client=client, db_client=db,
+            group_keys=["plave"], programs=["쇼챔피언"], sleep_seconds=0,
+        )
+
+    assert sdk.models.generate_content.call_count == 1
+
+
+def test_failed_extraction_is_reported_in_collection_errors(monkeypatch):
+    monkeypatch.setattr(ms, "fetch_all_articles", lambda *a, **k: [_art("new")])
+    db = MagicMock()
+    db.execute.return_value = []
+    client = MagicMock()
+    client.generate.side_effect = ValueError("invalid extraction response")
+
+    result = backfill_music_show_wins(
+        fetcher=MagicMock(), gemini_client=client, db_client=db, sleep_seconds=0,
+    )
+
+    assert not result.statements
+    assert len(result.errors) == 1
+    assert "invalid extraction response" in result.errors[0]

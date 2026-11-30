@@ -14,6 +14,22 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 
+class GeminiBillingError(RuntimeError):
+    """Account-level payment failure; retrying another request cannot repair it."""
+
+
+def _raise_if_billing_error(exc: Exception) -> None:
+    if isinstance(exc, GeminiBillingError):
+        raise exc
+    # HTTP 402 may also carry RESOURCE_EXHAUSTED, just like retryable 429s.
+    # Check the SDK's actual HTTP code before interpreting the status text.
+    if getattr(exc, "code", None) == 402:
+        raise GeminiBillingError(
+            "Gemini payment required (HTTP 402): check the Google project's "
+            "prepaid credits/billing or replace GEMINI_API_KEY with a funded project's key."
+        ) from exc
+
+
 @dataclass
 class GroundedResult:
     text: str
@@ -158,6 +174,7 @@ class GeminiClient:
                     sources=_extract_grounding_sources(resp),
                 )
             except Exception as e:  # noqa: BLE001 — 모델 fallback
+                _raise_if_billing_error(e)
                 last_err = e
                 continue
         raise RuntimeError(f"grounded generation failed: {last_err}")
@@ -178,6 +195,7 @@ class GeminiClient:
                     model=model_name, contents=contents, config=config,
                 )
             except Exception as e:                  # noqa: BLE001
+                _raise_if_billing_error(e)
                 last_exc = e
                 msg = str(e)
                 transient = (
@@ -214,6 +232,7 @@ class GeminiClient:
                     config=config,
                 )
             except Exception as e:                  # noqa: BLE001
+                _raise_if_billing_error(e)
                 msg = str(e)
                 transient = (
                     "503" in msg or "UNAVAILABLE" in msg
