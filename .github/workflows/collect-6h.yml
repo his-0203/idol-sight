@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-26.04]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults: { run: { working-directory: worker } }
@@ -19,10 +19,8 @@ jobs:
       - name: Print locked browser versions
         run: |
           uv run python -c "from importlib.metadata import version; print({p: version(p) for p in ('scrapling', 'playwright', 'patchright')})"
-      - name: Install Chromium with visible subprocess output
-        run: uv run python -m playwright install chromium
-      - name: Install Chromium system dependencies
-        run: uv run python -m playwright install-deps chromium
+      - name: Install Chromium with OS dependencies
+        run: uv run python -m playwright install --with-deps chromium
       - name: Launch Chromium locally without network requests
         run: |
           uv run python - <<'PYCODE'
@@ -31,4 +29,26 @@ jobs:
               browser = p.chromium.launch(headless=True)
               print('Chromium launch succeeded:', browser.version)
               browser.close()
+          PYCODE
+      - name: Exercise the actual Scrapling Patchright fetcher
+        run: |
+          uv run python - <<'PYCODE'
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from threading import Thread
+          from scrapling import StealthyFetcher
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(b'<html><body><h1>scrapling-browser-ok</h1></body></html>')
+              def log_message(self, *args):
+                  pass
+          server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+          Thread(target=server.serve_forever, daemon=True).start()
+          try:
+              response = StealthyFetcher.fetch(f'http://127.0.0.1:{server.server_port}/', headless=True)
+              assert response.css('h1::text').get() == 'scrapling-browser-ok'
+              print('Actual StealthyFetcher/Patchright local-page smoke test passed')
+          finally:
+              server.shutdown()
           PYCODE
